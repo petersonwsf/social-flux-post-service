@@ -2,6 +2,7 @@ package com.socialflux.post.service;
 
 import com.socialflux.post.config.PostProperties;
 import com.socialflux.post.domain.AuthorRepository;
+import com.socialflux.post.domain.BlockEdgeRepository;
 import com.socialflux.post.domain.FollowEdgeRepository;
 import com.socialflux.events.logging.CorrelationId;
 import org.slf4j.Logger;
@@ -18,7 +19,7 @@ import java.util.UUID;
  * Rotinas agendadas (E), a cada {@code post.maintenance.interval} (a primeira, 10 minutos depois de subir). Cada tarefa é
  * independente: a falha de uma só gera log e não impede as outras.
  * <ol>
- *   <li>poda os túmulos de vínculos removidos ({@code follow_removed}) mais velhos que {@code tombstone-retention};</li>
+ *   <li>poda os túmulos de vínculos ({@code follow_removed}) e de bloqueios ({@code block_removed}) desfeitos, mais velhos que {@code tombstone-retention};</li>
  *   <li>varre o bucket e apaga imagens órfãs (sem postagem) mais velhas que {@code post.media.orphan-grace};</li>
  *   <li>termina a limpeza de contas excluídas que ainda tenham conteúdo (se a limpeza logo após o evento falhou).</li>
  * </ol>
@@ -31,15 +32,17 @@ public class Maintenance {
     private static final int ACCOUNTS_PER_ROUND = 50;
 
     private final FollowEdgeRepository edges;
+    private final BlockEdgeRepository blocks;
     private final AuthorRepository authors;
     private final PostMediaService media;
     private final AccountPurger purger;
     private final PostProperties.Maintenance properties;
     private final Clock clock;
 
-    public Maintenance(FollowEdgeRepository edges, AuthorRepository authors, PostMediaService media, AccountPurger purger,
-                       PostProperties properties, Clock clock) {
+    public Maintenance(FollowEdgeRepository edges, BlockEdgeRepository blocks, AuthorRepository authors,
+                       PostMediaService media, AccountPurger purger, PostProperties properties, Clock clock) {
         this.edges = edges;
+        this.blocks = blocks;
         this.authors = authors;
         this.media = media;
         this.purger = purger;
@@ -61,7 +64,7 @@ public class Maintenance {
 
     public int pruneTombstones() {
         OffsetDateTime limit = OffsetDateTime.ofInstant(clock.instant().minus(properties.tombstoneRetention()), ZoneOffset.UTC);
-        return edges.pruneRemovedBefore(limit);
+        return edges.pruneRemovedBefore(limit) + blocks.pruneRemovedBefore(limit);
     }
 
     public int purgeDeletedAccounts() {

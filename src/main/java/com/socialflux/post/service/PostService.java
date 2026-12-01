@@ -4,6 +4,7 @@ import com.socialflux.events.EventIds;
 import com.socialflux.post.config.PostProperties;
 import com.socialflux.post.domain.AuthorRepository;
 import com.socialflux.post.domain.AuthorSnapshot;
+import com.socialflux.post.domain.BlockEdgeRepository;
 import com.socialflux.post.domain.Cursor;
 import com.socialflux.post.domain.PostRepository;
 import com.socialflux.post.domain.PostView;
@@ -46,6 +47,7 @@ public class PostService {
 
     private final PostRepository posts;
     private final AuthorRepository authors;
+    private final BlockEdgeRepository blocks;
     private final PostWriter writer;
     private final PostMediaService media;
     private final ContentGuard contentGuard;
@@ -55,11 +57,12 @@ public class PostService {
     private final TransactionTemplate tx;
     private final Clock clock;
 
-    public PostService(PostRepository posts, AuthorRepository authors, PostWriter writer, PostMediaService media,
-                       ContentGuard contentGuard, AuditRecorder audit, RateLimiter rateLimiter,
+    public PostService(PostRepository posts, AuthorRepository authors, BlockEdgeRepository blocks, PostWriter writer,
+                       PostMediaService media, ContentGuard contentGuard, AuditRecorder audit, RateLimiter rateLimiter,
                        PostProperties properties, PlatformTransactionManager txManager, Clock clock) {
         this.posts = posts;
         this.authors = authors;
+        this.blocks = blocks;
         this.writer = writer;
         this.media = media;
         this.contentGuard = contentGuard;
@@ -122,12 +125,16 @@ public class PostService {
         return page(posts.feed(viewer, Cursor.decode(cursor), size + 1), size);
     }
 
-    /** Lista de um autor. Conta privada: só o dono e quem a segue (403 {@code conta_privada}). */
+    /** Lista de um autor. Bloqueio: 404. Conta privada: só o dono e quem a segue (403 {@code conta_privada}). */
     public Page byAuthor(UUID viewer, String authorRaw, String filterRaw, String cursor, Integer limit) {
         PostRepository.AuthorFilter filter = parseFilter(filterRaw);
         int size = limit(limit);
         Cursor after = Cursor.decode(cursor);
         AuthorSnapshot author = resolveAuthor(authorRaw);
+        if (!author.userId().equals(viewer) && blocks.existsBetween(viewer, author.userId())) {
+            // Bloqueio em qualquer sentido: 404 idêntico ao de usuário inexistente (ninguém descobre que foi bloqueado).
+            throw ApiException.notFound("usuario_nao_encontrado", "Usuário não encontrado");
+        }
         if (author.isPrivate() && !author.userId().equals(viewer) && !authors.follows(viewer, author.userId())) {
             throw ApiException.forbidden("conta_privada", "Esta conta é privada");
         }

@@ -151,6 +151,7 @@ public abstract class AbstractPostTest {
         public final String username = "u" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         public final String token = userToken(id);
         public final Map<UUID, UUID> relations = new HashMap<>();   // seguido -> relationId
+        public final Map<UUID, UUID> blocksGiven = new HashMap<>();   // bloqueado -> blockId
         public long version = 0;
         public boolean isPrivate;
     }
@@ -219,6 +220,38 @@ public abstract class AbstractPostTest {
                 {"id":"%s","type":"%s","occurredAt":"2026-01-01T00:00:00Z","aggregateId":"%s","aggregateVersion":1,
                  "data":{"relationId":"%s","followerId":"%s","followeeId":"%s",%s}}
                 """.formatted(messageId, type, relationId, relationId, follower, followee, extra);
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong BLOCK_CLOCK =
+            new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+
+    /** UUIDv7 sempre MAIOR que o anterior (o do serviço real é ordenável no tempo; aqui a ordem é garantida). */
+    protected static UUID newBlockId() {
+        long millis = BLOCK_CLOCK.incrementAndGet();
+        return new UUID((millis << 16) | 0x7000L, 0x8000000000000000L | System.nanoTime() & 0x3FFFFFFFFFFFFFFFL);
+    }
+
+    /** {@code blocker} bloqueia {@code blocked} (como o grafo publica: {@code block.created.v1}). */
+    protected UUID block(TestUser blocker, TestUser blocked) {
+        UUID blockId = newBlockId();
+        blocker.blocksGiven.put(blocked.id, blockId);
+        events.handleBlock(blockEventJson(UUID.randomUUID(), "block.created.v1", blockId, blocker.id, blocked.id,
+                Instant.now()));
+        return blockId;
+    }
+
+    protected void unblock(TestUser blocker, TestUser blocked) {
+        UUID blockId = blocker.blocksGiven.remove(blocked.id);
+        events.handleBlock(blockEventJson(UUID.randomUUID(), "block.removed.v1", blockId, blocker.id, blocked.id, null));
+    }
+
+    protected static String blockEventJson(UUID messageId, String type, UUID blockId, UUID blocker, UUID blocked,
+                                           Instant createdAt) {
+        String extra = createdAt == null ? "" : ",\"createdAt\":\"" + createdAt + "\"";
+        return """
+                {"id":"%s","type":"%s","occurredAt":"2026-01-01T00:00:00Z","aggregateId":"%s","aggregateVersion":1,
+                 "data":{"blockId":"%s","blockerId":"%s","blockedId":"%s"%s}}
+                """.formatted(messageId, type, blockId, blockId, blocker, blocked, extra);
     }
 
     // ------------------------------------------------------------------ atalhos de chamadas

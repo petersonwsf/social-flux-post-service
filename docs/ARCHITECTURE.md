@@ -10,7 +10,8 @@ gateway (forward_auth) ─► SecurityConfig (JWT RS256, OriginCheckFilter)
   │                                   └─► PostWriter (mesma transação: linhas + contadores + Outbox) ─► PostMediaService.deleteAfterCommit
   ├─► MediaController ─► PostMediaService ─► MediaProcessor / MediaStorage (libs/socialflux-media → RustFS `post-media`)
 RabbitMQ ─► EventListeners ─► EventHandlers (Inbox) ─┬─► ProfileSyncService ─► author_snapshot (+ AccountPurger após o commit)
-                                                     └─► FollowSyncService ─► follow_edge / follow_removed
+                                                     ├─► FollowSyncService ─► follow_edge / follow_removed
+                                                     └─► BlockSyncService ─► block_edge / block_removed (bloqueio vence a aresta de seguir)
 @Scheduled ─► Maintenance (túmulos, órfãos, contas excluídas) · CounterReconciler (contadores)
 ```
 
@@ -34,7 +35,7 @@ post_service/
     │   └── events/               filas, listeners e tratadores de eventos consumidos
     ├── main/resources/
     │   ├── application.yml       datasource, multipart (8/9 MB), Tomcat (swallow 16 MB), RabbitMQ, socialflux.events/media e bloco `post.*`
-    │   └── db/migration/        V1__post.sql, V2__remove_legacy_id.sql (remove `author_snapshot.legacy_id`), V3__post_images.sql (`post_image`: até 5 imagens por postagem) e V4__audit_outbox.sql (`audit_outbox`: eventos de auditoria pendentes de envio ao audit-service)
+    │   └── db/migration/        V1__post.sql, V2__remove_legacy_id.sql (remove `author_snapshot.legacy_id`), V3__post_images.sql (`post_image`: até 5 imagens por postagem) e V4__audit_outbox.sql (`audit_outbox`: eventos de auditoria pendentes de envio ao audit-service) e V5__block.sql (`block_edge` e `block_removed`: cópia local dos bloqueios)
     └── test/java/com/socialflux/post/
 ```
 
@@ -93,6 +94,7 @@ post_service/
 | `PostWriter.java` | Mecanismos na transação do chamador (`MANDATORY`): inserir + contador do pai + `post.created.v1`; excluir subárvore + contador + `post.deleted.v1` por nó + remoção de imagens após o commit; curtir/descurtir + contador + evento |
 | `PostMediaService.java` | Processa e grava os anexos (até 5; GIF só sozinho), compensação, remoção após o commit, entrega com checagem de visibilidade e 304, varredura de órfãos |
 | `ProfileSyncService.java` | Aplica `profile.*` em `author_snapshot` (versão, túmulo); exclusão marca `DELETED`, apaga arestas e agenda o `AccountPurger` |
+| `BlockSyncService.java` | Aplica `block.created/removed.v1` em `block_edge`/`block_removed` (UUIDv7 mais novo vence; fora de ordem tolerado) |
 | `FollowSyncService.java` | Aplica `follow.created/removed.v1` em `follow_edge`/`follow_removed` (fora de ordem tolerado) |
 | `AccountPurger.java` | Limpeza de conta excluída em transações curtas `REQUIRES_NEW`: postagens (subárvores), curtidas dadas, arestas |
 | `Maintenance.java` | Rotina agendada: poda de túmulos, varredura de mídia órfã, limpeza de contas excluídas pendentes |
@@ -108,6 +110,7 @@ post_service/
 | `PostImage.java` | Uma imagem da postagem (chave, tipo, dimensões, posição 0–4) |
 | `AuthorRepository.java` | `author_snapshot`: leitura (com `for share`/`for update`), "segue?", inserção/atualização, contas excluídas com sobras |
 | `AuthorSnapshot.java` | Cópia pública do perfil de um autor (`ACTIVE`/`DELETED`) |
+| `BlockEdgeRepository.java` | `block_edge` (upsert pelo bloqueio mais novo, remoção só do mesmo bloqueio, "há bloqueio entre os dois?") e `block_removed` (túmulos, poda) |
 | `FollowEdgeRepository.java` | `follow_edge` (upsert pela aresta mais nova, remoção só do mesmo vínculo) e `follow_removed` (túmulos, poda) |
 | `Cursor.java` | Cursor opaco `(created_at, id)` em base64url; adulterado = 400 |
 | `UserRef.java` | Autor na URL: o UUID da conta |
@@ -116,9 +119,9 @@ post_service/
 
 | Arquivo | O que representa |
 | --- | --- |
-| `Amqp.java` | Filas `post-service.profile-events` (`profile.#`) e `post-service.follow-events` (`follow.#`), com DLQ da biblioteca |
-| `EventListeners.java` | `@RabbitListener` das duas filas (só com `socialflux.events.enabled=true`) |
-| `EventHandlers.java` | Envelope + inbox + delegação para `ProfileSyncService`/`FollowSyncService` (usado direto nos testes) |
+| `Amqp.java` | Filas `post-service.profile-events` (`profile.#`), `post-service.follow-events` (`follow.#`) e `post-service.block-events` (`block.#`), com DLQ da biblioteca |
+| `EventListeners.java` | `@RabbitListener` das três filas (só com `socialflux.events.enabled=true`) |
+| `EventHandlers.java` | Envelope + inbox + delegação para `ProfileSyncService`/`FollowSyncService`/`BlockSyncService` (usado direto nos testes) |
 
 ## Testes (`src/test`)
 
@@ -130,6 +133,7 @@ post_service/
 | `SecurityTest.java` | Token ausente/adulterado/expirado/audiência errada/de serviço, CSRF, health público |
 | `SyncTest.java` | Eventos de perfil duplicados/antigos/desconhecidos, túmulo, arestas fora de ordem, exclusão de conta completa |
 | `PostFlowTest.java` | Contrato da postagem, regras de conteúdo, só imagem (LOG-08), autor desconhecido, respostas, pai invisível, exclusão (403/404/cascata, LOG-03, LOG-05), ancestrais |
+| `BlockTest.java` | Bloqueio nos dois sentidos em postagem avulsa, feed (mesmo com aresta de seguir), lista do autor (404 igual a usuário inexistente), respostas, curtir, responder, excluir, ancestrais, nome do pai e imagem; terceiros veem os dois; desbloquear; bloqueios mútuos; eventos fora de ordem, duplicados e desconhecidos; exclusão de conta e poda de túmulos |
 | `VisibilityTest.java` | Matriz dono/público/seguidor/estranho/excluído em postagem, perfil, feed, respostas, ancestrais, curtir e imagem; mudança de privacidade e deixar de seguir |
 | `PaginationTest.java` | Cursor estável com empates, itens novos no meio, filtros, parâmetros inválidos |
 | `LikeTest.java` | Idempotência, "curti", eventos só com mudança, 404 |

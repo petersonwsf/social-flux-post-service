@@ -1,6 +1,7 @@
 package com.socialflux.post.service;
 
 import com.socialflux.post.config.PostProperties;
+import com.socialflux.post.domain.BlockEdgeRepository;
 import com.socialflux.post.domain.FollowEdgeRepository;
 import com.socialflux.post.domain.PostRepository;
 import org.slf4j.Logger;
@@ -15,7 +16,7 @@ import java.util.UUID;
 
 /**
  * Apaga o conteúdo de uma conta excluída (D12): postagens (com as respostas dependentes, as curtidas recebidas e a mídia),
- * as curtidas que ela deu (ajustando os contadores alheios) e as arestas. Cada postagem e cada curtida vai numa transação
+ * as curtidas que ela deu (ajustando os contadores alheios) e as arestas e os bloqueios. Cada postagem e cada curtida vai numa transação
  * CURTA — nunca uma transação gigante — e tudo é idempotente: se cair no meio, a próxima rodada (agendada) continua.
  * O conteúdo já está invisível desde o {@code profile.deleted} (a conta fica {@code DELETED}).
  */
@@ -27,14 +28,16 @@ public class AccountPurger {
 
     private final PostRepository posts;
     private final FollowEdgeRepository edges;
+    private final BlockEdgeRepository blocks;
     private final PostWriter writer;
     private final TransactionTemplate tx;
     private final int batchSize;
 
-    public AccountPurger(PostRepository posts, FollowEdgeRepository edges, PostWriter writer, PostProperties properties,
-                         PlatformTransactionManager txManager) {
+    public AccountPurger(PostRepository posts, FollowEdgeRepository edges, BlockEdgeRepository blocks, PostWriter writer,
+                         PostProperties properties, PlatformTransactionManager txManager) {
         this.posts = posts;
         this.edges = edges;
+        this.blocks = blocks;
         this.writer = writer;
         // REQUIRES_NEW: a limpeza também roda no afterCommit da transação do evento, onde uma transação "REQUIRED" entraria
         // na transação já confirmada (e nada seria gravado nem as imagens apagadas).
@@ -47,6 +50,7 @@ public class AccountPurger {
     public int purgeAccount(UUID userId) {
         int removed = purgePosts(userId) + purgeLikes(userId);
         edges.deleteAllOf(userId);
+        blocks.deleteAllOf(userId);
         if (removed > 0) {
             log.info("Conta excluída {}: {} postagem(ns)/curtida(s) removida(s)", userId, removed);
         }
