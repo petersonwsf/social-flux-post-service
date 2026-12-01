@@ -19,6 +19,7 @@ public class Amqp {
 
     public static final String PROFILE_QUEUE = "post-service.profile-events";
     public static final String FOLLOW_QUEUE = "post-service.follow-events";
+    public static final String BLOCK_QUEUE = "post-service.block-events";
 
     /** Perfis dos autores (criação, nome/foto, privacidade, exclusão) publicados pelo profile_service. */
     @Bean
@@ -42,5 +43,17 @@ public class Amqp {
     Binding followBinding(@Qualifier("followQueue") Queue followQueue,
                           @Qualifier(EventQueues.EXCHANGE_BEAN) TopicExchange exchange) {
         return EventQueues.bind(followQueue, exchange, "follow.#");
+    }
+
+    /** Bloqueios entre usuários (criar/desfazer) publicados pelo social_graph_service: esconde o conteúdo nos dois sentidos. */
+    @Bean
+    Queue blockQueue() {
+        return EventQueues.durable(BLOCK_QUEUE);
+    }
+
+    @Bean
+    Binding blockBinding(@Qualifier("blockQueue") Queue blockQueue,
+                         @Qualifier(EventQueues.EXCHANGE_BEAN) TopicExchange exchange) {
+        return EventQueues.bind(blockQueue, exchange, "block.#");
     }
 }

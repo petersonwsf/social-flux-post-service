@@ -11,8 +11,8 @@ import java.util.UUID;
 
 /**
  * Acesso às postagens. A regra de visibilidade (D6) é aplicada em SQL, sempre com o mesmo fragmento:
- * <pre>autor ACTIVE e (autor = viewer OU autor público OU existe aresta viewer → autor)</pre>
- * Postagem inexistente, de conta excluída ou invisível simplesmente não volta (o serviço responde 404 igual).
+ * <pre>autor ACTIVE, SEM bloqueio com o viewer (em qualquer sentido) e (autor = viewer OU autor público OU existe aresta viewer → autor)</pre>
+ * Postagem inexistente, de conta excluída, de usuário bloqueado ou invisível simplesmente não volta (o serviço responde 404 igual).
  */
 @Repository
 public class PostRepository {
@@ -46,9 +46,15 @@ public class PostRepository {
 
     /** Fragmento de visibilidade para o autor de alias {@code a}, com a aresta de alias {@code edge}. */
     static String visible(String a, String edge) {
-        return "(" + a + ".status = 'ACTIVE' and (" + a + ".user_id = :viewer or not " + a + ".is_private "
+        return "(" + a + ".status = 'ACTIVE' and not " + blocked(a) + " and (" + a + ".user_id = :viewer or not " + a + ".is_private "
                 + "or exists (select 1 from follow_edge " + edge + " where " + edge + ".follower_id = :viewer and "
                 + edge + ".followee_id = " + a + ".user_id)))";
+    }
+
+    /** Há bloqueio entre o {@code :viewer} e o usuário de alias {@code a}, em QUALQUER sentido (cópia local de {@code block.*}). */
+    static String blocked(String a) {
+        return "exists (select 1 from block_edge bk where (bk.blocker_id = :viewer and bk.blocked_id = " + a + ".user_id) "
+                + "or (bk.blocker_id = " + a + ".user_id and bk.blocked_id = :viewer))";
     }
 
     private static final String VIEW_COLUMNS = """
@@ -102,7 +108,7 @@ public class PostRepository {
     /** Feed: postagens (não respostas) do próprio {@code viewer} e de quem ele segue, mais novas primeiro. */
     public List<PostView> feed(UUID viewer, Cursor cursor, int limit) {
         String sql = "select " + VIEW_COLUMNS + VIEW_FROM
-                + " where p.parent_id is null and a.status = 'ACTIVE'"
+                + " where p.parent_id is null and a.status = 'ACTIVE' and not " + blocked("a")
                 + " and (p.author_id = :viewer or exists (select 1 from follow_edge e"
                 + " where e.followee_id = p.author_id and e.follower_id = :viewer))"
                 + (cursor == null ? "" : AFTER_CURSOR) + ORDER_PAGE;

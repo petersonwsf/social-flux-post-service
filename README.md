@@ -15,11 +15,12 @@ Plano e decisões: [`../docs/plano-dominio-postagens-servico-proprio.md`](../doc
 | Conteúdo | Texto (≤ `POST_MAX_BODY` = 1.000 caracteres, sem ser só espaços; bordas aparadas) **e/ou** anexos (até 5 imagens PNG/JPEG/WebP, ou um GIF sozinho); pelo menos um |
 | Moderação | O **texto** e as **imagens** de postagens e respostas passam pela API de moderação da OpenAI antes de qualquer objeto ser gravado (o texto, antes até de processar as imagens; as imagens, depois do processamento e antes do `put`). Imagem: bloqueia pornografia (`sexual`), violência gráfica e automutilação; GIF é analisado pelo **primeiro quadro**; as imagens da postagem são consultadas em paralelo. Bloqueia ódio (`hate`, `hate/threatening`), ameaça ou desejo de morte a alguém (`harassment/threatening`), violência gráfica (`violence/graphic`) e automutilação (`self-harm*`); ofensa comum (`harassment`) e `violence` sozinho (pega brincadeira e notícia) passam. Recusa de qualquer imagem recusa a postagem inteira, com 422 e nada gravado. Desligada por padrão |
 | Resposta | O pai precisa existir **e** ser visível para quem responde; senão 404 igual a "não existe" |
-| Visibilidade (D6) | Dono, autor público ou aresta "eu sigo o autor" (cópia local de `follow.*`). Vale para postagem avulsa, feed, perfil, respostas, ancestrais, curtir e a imagem. Conta excluída = invisível |
+| Visibilidade (D6) | Dono, autor público ou aresta "eu sigo o autor" (cópia local de `follow.*`), **e sem bloqueio entre os dois, em qualquer sentido** (cópia local de `block.*`; o bloqueio vence a aresta de seguir). Vale para postagem avulsa, feed, perfil, respostas, ancestrais, curtir e a imagem. Conta excluída = invisível |
 | Respostas | Cada resposta é filtrada pela visibilidade do **seu** autor |
 | Excluir (D7) | Só o autor (403 se a postagem é visível mas de outra pessoa; 404 se não existe/invisível). Apaga a subárvore e as curtidas; imagens apagadas **depois do commit** (a falta do arquivo nunca impede a exclusão) |
 | Curtir | Idempotente; só em postagem visível; o contador só muda quando a curtida muda; pode curtir a própria postagem |
-| Conta excluída (D12) | `profile.deleted.v1` marca o autor `DELETED` (conteúdo some na hora) e apaga as arestas; depois do commit o `AccountPurger` apaga postagens, respostas dependentes, curtidas dadas (ajustando contadores alheios) e a mídia, em transações curtas |
+| Bloqueio | Com bloqueio em **qualquer sentido**, nenhum dos dois vê o conteúdo do outro: postagem avulsa, feed, respostas (cada uma filtrada pelo seu autor), ancestrais (a cadeia para no primeiro invisível), nome do pai (`pai.autor_username` vira `null`), curtir, responder, excluir e a imagem em `/media/posts/*` respondem o mesmo 404 de "não existe"; a lista do autor (`GET /api/postagens?autor=`) responde `404 usuario_nao_encontrado`, idêntico ao de um usuário inexistente. Curtidas e respostas antigas ficam no banco (só invisíveis) e os contadores continuam globais. Desbloquear devolve a visibilidade |
+| Conta excluída (D12) | `profile.deleted.v1` marca o autor `DELETED` (conteúdo some na hora) e apaga as arestas e os bloqueios; depois do commit o `AccountPurger` apaga postagens, respostas dependentes, curtidas dadas (ajustando contadores alheios) e a mídia, em transações curtas |
 | Limites (D10) | `POST_RATE_POSTS_PER_HOUR` (60) e `POST_RATE_LIKES_PER_HOUR` (600, curtir + descurtir) por usuário → 429 `muitas_requisicoes` com `Retry-After` |
 | Datas | `timestamptz`; a API devolve ISO-8601 em UTC |
 | Concorrência | Curtir/descurtir/responder travam a linha da postagem (ou do pai); excluir trava o pai antes da postagem e a subárvore de pai para filho — a mesma ordem da cascata, sem impasse |
@@ -84,11 +85,12 @@ Consome (idempotente por inbox; tipos desconhecidos e `aggregateVersion` antigo 
 | Fila | Ligação | Eventos |
 | --- | --- | --- |
 | `post-service.profile-events` | `profile.#` | `profile.created/updated/privacy-changed/deleted.v1` → `author_snapshot` (exclusão deixa túmulo e dispara a limpeza) |
+| `post-service.block-events` | `block.#` | `block.created.v1` / `block.removed.v1` → `block_edge` (só vale o bloqueio de `blockId` UUIDv7 mais novo do par; `removed` deixa túmulo em `block_removed` por 7 dias, que barra o `created` atrasado do mesmo bloqueio). Publicados pelo `social_graph_service` |
 | `post-service.follow-events` | `follow.#` | `follow.created.v1` / `follow.removed.v1` → `follow_edge` (só vale a aresta mais nova do par; `removed` deixa túmulo em `follow_removed` por 7 dias). Solicitações são ignoradas |
 
-## Tabelas (`V1__post.sql`, `V3__post_images.sql`)
+## Tabelas (`V1__post.sql`, `V3__post_images.sql`, `V5__block.sql`)
 
-`author_snapshot` (cópia pública dos perfis), `follow_edge` e `follow_removed` (cópia das arestas e túmulos), `post`
+`author_snapshot` (cópia pública dos perfis), `follow_edge` e `follow_removed` (cópia das arestas e túmulos), `block_edge` e `block_removed` (cópia dos bloqueios e túmulos), `post`
 (UUIDv7, `parent_id` com `on delete cascade`, `body ≤ 1000`, `image_key/kind/width/height`, `likes_count`, `replies_count`),
 `post_image` (até 5 imagens por postagem, com `position`; a 1ª também fica em `post.image_*`), `post_like` (PK `(post_id, user_id)`), `outbox_event`, `processed_message`.
 
@@ -167,6 +169,7 @@ mvn -pl post_service -am test    # na raiz: PostgreSQL embutido, JWKS local, mí
 
 - A **revogação imediata** do token (logout geral, troca de senha) é aplicada pelo gateway (`forward_auth`); o serviço só valida
   assinatura e validade do JWT. Não o exponha sem o gateway.
+- Consistência eventual do bloqueio: entre o bloqueio no grafo e o `block.created.v1` chegar aqui (ms a segundos), o conteúdo ainda pode aparecer. Sem bootstrap de bloqueios anteriores ao serviço.
 - Consistência eventual da privacidade (§4 do plano): entre seguir/deixar de seguir/mudar a privacidade e o evento chegar, a
   visibilidade pode estar um passo atrás (ms a segundos). Sem bootstrap de usuários/arestas anteriores ao serviço.
 - Rate limit em memória (uma instância). A entrega de imagens passa pelo serviço (sem URLs assinadas).

@@ -27,4 +27,9 @@ public class EventListeners {
     void onFollow(Message message) {
         handlers.handleFollow(new String(message.getBody(), StandardCharsets.UTF_8));
     }
+
+    @RabbitListener(queues = Amqp.BLOCK_QUEUE)
+    void onBlock(Message message) {
+        handlers.handleBlock(new String(message.getBody(), StandardCharsets.UTF_8));
+    }
 }

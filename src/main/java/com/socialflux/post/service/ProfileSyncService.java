@@ -3,6 +3,7 @@ package com.socialflux.post.service;
 import com.socialflux.events.EventEnvelope;
 import com.socialflux.post.domain.AuthorRepository;
 import com.socialflux.post.domain.AuthorSnapshot;
+import com.socialflux.post.domain.BlockEdgeRepository;
 import com.socialflux.post.domain.FollowEdgeRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,12 +41,15 @@ public class ProfileSyncService {
 
     private final AuthorRepository authors;
     private final FollowEdgeRepository edges;
+    private final BlockEdgeRepository blocks;
     private final AccountPurger purger;
     private final Clock clock;
 
-    public ProfileSyncService(AuthorRepository authors, FollowEdgeRepository edges, AccountPurger purger, Clock clock) {
+    public ProfileSyncService(AuthorRepository authors, FollowEdgeRepository edges, BlockEdgeRepository blocks,
+                              AccountPurger purger, Clock clock) {
         this.authors = authors;
         this.edges = edges;
+        this.blocks = blocks;
         this.purger = purger;
         this.clock = clock;
     }
@@ -109,6 +113,7 @@ public class ProfileSyncService {
                     now());
         }
         edges.deleteAllOf(id);
+        blocks.deleteAllOf(id);
         purgeAfterCommit(id);
     }
 

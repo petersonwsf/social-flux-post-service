@@ -75,14 +75,15 @@ public class AuthorRepository {
                 .update();
     }
 
-    /** Contas excluídas que ainda têm postagens, curtidas ou arestas a apagar (D12). */
+    /** Contas excluídas que ainda têm postagens, curtidas, arestas ou bloqueios a apagar (D12). */
     public List<UUID> deletedWithLeftovers(int limit) {
         return jdbc.sql("""
                         select a.user_id from author_snapshot a
                         where a.status = 'DELETED' and (
                               exists (select 1 from post p where p.author_id = a.user_id)
                            or exists (select 1 from post_like l where l.user_id = a.user_id)
-                           or exists (select 1 from follow_edge e where e.follower_id = a.user_id or e.followee_id = a.user_id))
+                           or exists (select 1 from follow_edge e where e.follower_id = a.user_id or e.followee_id = a.user_id)
+                           or exists (select 1 from block_edge b where b.blocker_id = a.user_id or b.blocked_id = a.user_id))
                         limit :limit""")
                 .param("limit", limit).query(UUID.class).list();
     }
